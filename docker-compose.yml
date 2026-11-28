@@ -39,6 +39,9 @@ services:
       PHISHGUARD_DATA_DIR: /data
       PHISHGUARD_GOPHISH_URL: https://gophish:3333
       PHISHGUARD_GOPHISH_CA_FILE: /data/gophish/cert/gophish_admin.crt
+      # Detection-alert SMTP (host/port/from/to/toggles) is configured entirely in .env, so the
+      # target can be switched between the local MailHog sink and a real server without editing
+      # this file. For the MailHog sink use PHISHGUARD_ALERT_SMTP_HOST=mailhog, port 1025.
     # Only the trained models and GoPhish's certificate (not its key), read-only: the API never
     # sees the stored phishing pages.
     volumes:
@@ -51,6 +54,33 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      mailhog:
+        condition: service_started
+
+  # --- MailHog: local SMTP sink for detection alerts (testing only). ---
+  # Captures every alert email so it can be read in the browser at http://127.0.0.1:8025. It has no
+  # route to the internet for this purpose: the API sends SMTP to it on the compose network, and
+  # nothing is relayed out, so no real mail can reach anyone (the 37 simulation participants least
+  # of all). The web UI is bound to loopback only.
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    ports:
+      - "127.0.0.1:8025:8025"   # web UI (SMTP 1025 stays internal to the compose network)
+    logging:
+      driver: none              # MailHog is chatty; silence its per-message logs
+
+  # --- Dashboard (Phase 8). Part of the default stack so `docker compose up` runs the whole app. ---
+  # Static Vite build served by nginx. The API base URL is baked at build time: the default suits a
+  # browser on this machine; for LAN/mobile set PHISHGUARD_DASHBOARD_API_URL to http://<lan-ip>:8000.
+  dashboard:
+    build:
+      context: ./frontend/dashboard
+      args:
+        VITE_API_BASE_URL: ${PHISHGUARD_DASHBOARD_API_URL:-http://127.0.0.1:8000}
+    ports:
+      - "127.0.0.1:5173:80"
+    depends_on:
+      - api
 
   # --- Data collection (Phase 1). Started only with `--profile collect`. ---
   # The only containers allowed to fetch phishing pages. They get no database or encryption

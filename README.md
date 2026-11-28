@@ -35,9 +35,17 @@ npm install
 npm test
 cd ..\..
 
-# All services (needs Docker Desktop)
-docker compose up -d --build
+# Everything at once (needs Docker Desktop): API, database, Redis and the dashboard
+docker compose up -d --build        # or: make up
 ```
+
+Then open the dashboard at http://127.0.0.1:5173 (API at http://127.0.0.1:8000, docs at `/docs`)
+and paste `PHISHGUARD_API_KEY` from `.env` on its settings page. The collectors, GoPhish and the
+SpamAssassin baseline stay off by default; enable them with their compose profiles
+(`--profile collect`, `--profile live`, `--profile simulate`, `--profile baseline`).
+
+Testing the dashboard from a phone: [Docs/mobile_testing.md](Docs/mobile_testing.md).
+Preparing a public release: [Docs/OPEN_SOURCE_CHECKLIST.md](Docs/OPEN_SOURCE_CHECKLIST.md).
 
 Module details: [backend](backend/README.md), [dashboard](frontend/dashboard/README.md),
 [ml](ml/README.md), [gateway](gateway/README.md), [extension](frontend/extension/README.md).

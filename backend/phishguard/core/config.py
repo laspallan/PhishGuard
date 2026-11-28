@@ -7,7 +7,7 @@ A .env file is read from the repo root (../.env) or from backend/ (.env).
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import SecretStr
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -16,6 +16,7 @@ class Settings(BaseSettings):
         env_prefix="PHISHGUARD_",
         env_file=("../.env", ".env"),
         extra="ignore",
+        populate_by_name=True,
     )
 
     app_name: str = "PhishGuard API"
@@ -53,6 +54,29 @@ class Settings(BaseSettings):
     ethics_approval_ref: str | None = None
     # Shown on the explanation page: where participants ask questions or withdraw.
     simulation_contact_email: str | None = None
+
+    # --- Detection email alerts (local testing). Off by default. ---------------------------------
+    # When a URL scan returns "block" (and "warn" too if alert_on_warn is set), a background task
+    # sends one email to alert_email_to. This path never reads the participants table: it receives
+    # only the url, scan type, verdict and score. For local testing point the SMTP settings at the
+    # MailHog sink (default), so no real mail leaves the machine.
+    alert_email_enabled: bool = False
+    # Also alert on "warn", not just "block" (handy for local testing where blocks are rare).
+    alert_on_warn: bool = False
+    alert_smtp_host: str | None = None
+    alert_smtp_port: int = 1025
+    alert_smtp_user: str | None = None
+    alert_smtp_password: SecretStr | None = None
+    alert_smtp_starttls: bool = False
+    alert_email_from: str = "phishguard-alerts@localhost"
+    # The single local/test recipient. Never a simulation participant. Accepts either the
+    # PHISHGUARD_ALERT_EMAIL_TO or the bare ALERT_EMAIL_TO environment variable.
+    alert_email_to: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("PHISHGUARD_ALERT_EMAIL_TO", "ALERT_EMAIL_TO"),
+    )
+    # Seconds a URL is suppressed from re-alerting, so repeated scans don't spam the inbox.
+    alert_cooldown_seconds: int = 300
 
 
 @lru_cache

@@ -200,6 +200,51 @@ def test_no_model_means_503_never_a_guess():
     assert collector.calls == []
 
 
+class FakeIntel:
+    def __init__(self, scores=None):
+        self.scores = scores or {}
+        self.refreshed = []
+
+    def cached_score(self, url):
+        return self.scores.get(url)
+
+    def refresh(self, url):
+        self.refreshed.append(url)
+
+
+def _service_with_intel(p1, p2, intel, collector=None):
+    return InferenceService(
+        FakeLoader(FakeModel("m1", p1), FakeModel("m2", p2)),
+        settings=SETTINGS, evidence=collector or FakeCollector(),
+        store=ScanStore(), recorder=None, intel=intel,
+    )  # fmt: skip
+
+
+def test_a_confident_scan_reports_a_cached_ti_score_without_refreshing():
+    intel = FakeIntel({URL: 88.0})
+    result = _scan(_service_with_intel(0.05, 0.0, intel))
+    assert result["ti_score"] == 88.0 and result["stage"] == 1
+    assert intel.refreshed == []  # fast confident path must not spend the TI quota
+
+
+def test_an_uncached_stage_two_scan_triggers_a_background_refresh():
+    intel = FakeIntel()  # nothing cached yet
+    result = _scan(_service_with_intel(0.5, 0.95, intel))
+    assert result["stage"] == 2 and result["ti_score"] is None
+    assert intel.refreshed == [URL]
+
+
+def test_ti_score_is_advisory_and_never_changes_the_verdict():
+    intel = FakeIntel({URL: 100.0})  # maximum threat score
+    result = _scan(_service_with_intel(0.05, 0.0, intel))
+    assert result["ti_score"] == 100.0 and result["verdict"] == "allow"  # decided by the model
+
+
+def test_ti_score_is_none_when_no_intel_is_configured():
+    # SETTINGS has no VirusTotal/OTX keys, so the default helper stays None and no thread starts.
+    assert _scan(_service(0.05))["ti_score"] is None
+
+
 def test_thresholds_are_the_plan_defaults():
     assert [decision_for(p) for p in (0.59, 0.60, 0.89, 0.90)] == [
         "allow", "warn", "warn", "block",

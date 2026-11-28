@@ -1,0 +1,11 @@
+# Local-testing override: run the API from the working-tree source instead of the baked image,
+# so Python code changes take effect on `docker compose ... up -d api` WITHOUT a full rebuild
+# (the image's heavy ML reinstall was destabilising Docker Desktop). Not for production use.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.srcmount.yml up -d api
+#
+# Mounts the working-tree package over the copy pip installed into site-packages. Read-only.
+services:
+  api:
+    volumes:
+      - ./backend/phishguard:/app/phishguard:ro

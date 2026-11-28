@@ -89,6 +89,7 @@ class InferenceService:
         evidence: Callable[..., dict | None] = request_evidence,
         store: ScanStore | None = None,
         recorder: Any = _AUTO,
+        intel: Any = _AUTO,
     ):
         self.settings = settings or get_settings()
         self.loader = loader or ModelLoader()
@@ -96,10 +97,42 @@ class InferenceService:
         self.evidence = evidence
         self.store = store if store is not None else ScanStore.from_url(self.settings.redis_url)
         self.recorder = _default_recorder(self.settings) if recorder is _AUTO else recorder
+        self._intel = intel
 
     @property
     def models_loaded(self) -> bool:
         return self.loader.loaded
+
+    def _intel_helper(self) -> Any:
+        """The live threat-intel helper, built once. None when nothing is configured (no keys or
+        offline), so scans and tests stay network-free. An explicit `intel=` (incl. a fake or
+        None) is used as given."""
+        if self._intel is not _AUTO:
+            return self._intel
+        has_key = bool(self.settings.virustotal_api_key or self.settings.alienvault_otx_api_key)
+        if self.settings.ti_offline or not has_key:
+            self._intel = None
+        else:
+            from phishguard.services.intel.sync_lookup import live_intel
+
+            self._intel = live_intel()
+        return self._intel
+
+    def _ti_score(self, url: str, *, refresh: bool) -> float | None:
+        """Advisory ti_score from the cache (never a blocking network call). When it is unknown
+        and `refresh` is set, start a background lookup so a later scan of this URL can report it.
+        Fast confident stage-1 answers pass refresh=False, so they never spend the TI quota."""
+        helper = self._intel_helper()
+        if helper is None:
+            return None
+        try:
+            score = helper.cached_score(url)
+            if score is None and refresh:
+                helper.refresh(url)
+            return score
+        except Exception as error:  # noqa: BLE001 - advisory only, never break the scan
+            log.warning("ti score error: %s", type(error).__name__)
+            return None
 
     def _model(self, modality: str, feature_set: str) -> ServingModel:
         model = self.loader.serving_model(modality, feature_set)
@@ -166,12 +199,12 @@ class InferenceService:
     def _decide_url(
         self, url: str, stage1_model: ServingModel, stage2_model: ServingModel, started: float
     ) -> tuple[dict[str, Any], ServingModel, list[float]]:
-        def finish(model, probability, verdict, stage, evidence, values):
+        def finish(model, probability, verdict, stage, evidence, values, ti=None):
             result = {
                 "verdict": verdict,
                 "score": probability,
                 "explanations": model.explanations(_by_name(values)),
-                "ti_score": None,
+                "ti_score": ti,
                 "model_version": model.version,
                 "stage": stage,
                 "evidence": evidence,
@@ -192,7 +225,9 @@ class InferenceService:
             verdict = decision_for(probability)
             if not safe and verdict == "block":
                 verdict = "warn"  # D11d: decided without its page, so at most warn
-            return finish(stage1_model, probability, verdict, 1, "complete", values)
+            # Confident fast path: only read a cached ti_score, never spend the TI quota here.
+            ti = self._ti_score(url, refresh=False)
+            return finish(stage1_model, probability, verdict, 1, "complete", values, ti)
 
         if unsure and safe and not private_target:
             left = TOTAL_WAIT_SECONDS - (time.perf_counter() - started)
@@ -201,11 +236,13 @@ class InferenceService:
                 if full is not None and not full.get("late") and not full.get("refused"):
                     full_values = url_values(url, full, now)
                     p = stage2_model.probability(_by_name(full_values))
-                    return finish(stage2_model, p, decision_for(p), 2, "complete", full_values)
+                    ti = self._ti_score(url, refresh=True)
+                    return finish(stage2_model, p, decision_for(p), 2, "complete", full_values, ti)
 
         # D11e: what is not known never becomes allow; D11d: nor block without its page.
         verdict = "block" if safe and decision_for(probability) == "block" else "warn"
-        return finish(stage1_model, probability, verdict, 1, "partial", values)
+        ti = self._ti_score(url, refresh=True)
+        return finish(stage1_model, probability, verdict, 1, "partial", values, ti)
 
     # --- email ------------------------------------------------------------------------------
     def _scan_email(self, raw_email: str) -> dict[str, Any]:
@@ -225,6 +262,7 @@ class InferenceService:
         log.info("email scan: verdict=%s latency_ms=%.0f", result["verdict"], result["latency_ms"])
         sender = email_parts.parse(raw_email).first("from")
         domain = email_parts.domain_of_address(email_parts.address(sender)[1])
+        result["sender_domain"] = domain[:253] or None  # for the alert target; filtered from the response
         self._record(
             model,
             result,

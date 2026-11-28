@@ -1,0 +1,11 @@
+# LAN testing override (opt-in). Replaces the API's port binding so it listens on ALL interfaces,
+# letting another device on the same Wi-Fi (a phone) reach it instead of 127.0.0.1 only. Use on a
+# trusted network only. `!override` replaces the base ports list rather than appending to it.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.lan.yml up -d api
+#
+# Then the API is reachable at http://<this-machine-LAN-IP>:8000 (currently 10.75.107.133:8000).
+services:
+  api:
+    ports: !override
+      - "0.0.0.0:8000:8000"
